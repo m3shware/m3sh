@@ -44,6 +44,11 @@ References
 .. [1] VTK Book
 """
 
+import sys
+import os
+
+os.environ["QT_QPA_PLATFORM"] = "xcb"
+
 from pathlib import Path
 from argparse import ArgumentParser
 
@@ -53,6 +58,13 @@ import vtk
 from vtk.util import colors
 from vtk.util.numpy_support import numpy_to_vtk
 from vtk.util.numpy_support import vtk_to_numpy
+
+from vtk.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
+
+try:
+    from PySide6 import QtWidgets
+except ImportError:
+    pass
 
 
 # Main render window. Always created show(). Windows created by window()
@@ -716,6 +728,225 @@ def show(width=1200, height=600, title=None, info=False, *, setup=None,
     _renderer = None
     _splash = None
     _help_message = None
+
+
+def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
+         lmbdown=None, lmbup=None, rmbdown=None, rmbup=None, keydown=None,
+         keyup=None, mousemove=None, ):
+    """ Start the VTK event loop.
+
+    Open window for rendering and start the VTK render and event loop.
+    This is a blocking function, code execution will not advance beyond
+    it until the event loop stops. Interaction with displayed objects has
+    to be triggered by mouse and keyboard events and corresponding event
+    handlers, i.e., callback functions.
+
+    Parameters
+    ----------
+    width, height : int, optional
+        Window width and height in pixels.
+    title : str, optional
+        Window title.
+    info : bool, optional
+        Show rendering backend information.
+    setup : list[callable], optional
+        Functions for user interface setup that require access to the
+        render window interactor, i.e., when adding widgets. Functions
+        in this list are only executed once.
+    lmbdown, lmbup : list[callable], optional
+        Left mouse button press and release callbacks.
+    rmbdown, rmbup : list[callable], optional
+        Right mouse button press and release callbacks.
+    keydown, keyup : list[callable], optional
+        Key press and release callbacks.
+    mousemove : list[callable], optional
+        Mouse move callbacks.
+
+    Notes
+    -----
+    Mouse button and keyboard events as well as mouse move events can be
+    intercepted. Assign a list of callbacks to the corresponding keyword
+    argument to register callback functions. If more than one callback is
+    registered to an event, callbacks are executed in the given order.
+
+    A callback function's signature has to be defined in the following way:
+
+    .. py:function:: callback(iren, x: int, y: int, **kwargs)
+
+        :param iren: Render window interactor.
+        :type iren: vtkRenderWindowInteractor
+        :param x: Display coordinates of the mouse cursor.
+        :type x: int
+        :param y: Display coordinates of the mouse cursor.
+        :type y: int
+
+
+    When activated the callback receives a handle to the affected render
+    window via the corresponding render window interactor `iren` as well
+    as the mouse cursor position inside this window in pixels.
+
+    The `iren` argument can be used to query the status of modifier keys
+    via its :meth:`GetShiftKey`, :meth:`GetControlKey`, and
+    :meth:`GetAltKey` methods. In case of keyboard events, the pressed key
+    can be queried by :meth:`GetKeySym`.
+
+    An object itself can be used as callback when it implements the
+    :meth:`__call__` method.
+
+    Examples
+    --------
+    Display a cube. Pressing the space bar will make a screenshot of the
+    current window. Since we do not care about the cursor position when
+    the space bar was pressed the positional arguments `x` and `y` are
+    collected in the `*args` argument and are ignored.
+
+    .. code-block:: python
+
+       import m3sh.vis as vis
+
+       def key_press_callback(iren, *args, **kwargs):
+           if iren.GetKeySym().lower() == 'space':
+               vis.screenshot('box.png')
+
+       vis.box([-1, -1, -1], [1, 1, 1], edges=True)
+       vis.show(title='box', keydown=[key_press_callback])
+    """
+    # Global state variables that are modified in this function. Should
+    # be reset when show() terminates.
+    global _renderer, _renwin, _splash
+
+    # This method should only be called once. It can be called again in
+    # a script if the active window has been closed.
+    if _renwin is not None:
+        return
+
+    app = QtWidgets.QApplication([])
+    win = QtWidgets.QMainWindow()
+
+    vtk_widget = QVTKRenderWindowInteractor(win)
+    win.setCentralWidget(vtk_widget)
+    win.statusBar()
+
+    # Set up the render window interactor with its customized trackball
+    # interactor style.
+    iren = vtk_widget.GetRenderWindow().GetInteractor()
+    # iren.SetRenderWindow(_renwin)
+    iren.SetInteractorStyle(_MouseInteractorStyle(
+        lmbdown, lmbup, rmbdown, rmbup, keydown, keyup, mousemove))
+
+    # Add to the list of all render window interactors. If no windows
+    # are created by window(), this will be a 1-element list.
+    _interactors.append(iren)
+
+    # Create a window, set its size and title. Multisampling is turned
+    # off because of transparent objects.
+    _renwin = vtk_widget.GetRenderWindow()
+    # _renwin.SetSize(width, height)
+    # _renwin.SetWindowName(str(title))
+    _renwin.SetMultiSamples(0)
+    _renwin.SetAlphaBitPlanes(1)
+    _renwin.SetNumberOfLayers(2)
+
+    if _renderer is None:
+        # Create default viewport. The canvas() function adds the new
+        # viewport to the renderers of the _renwin render window.
+        canvas()
+
+    # Attach renderers to window. Each renderer is responsible for a
+    # viewport inside the main render window.
+    while _renderers:
+        renderer = _renderers.pop()
+
+        if not _renwin.HasRenderer(renderer):
+            _renwin.AddRenderer(renderer)
+
+        renderer.ResetCamera()
+        renderer.ResetCameraClippingRange()
+
+    # Calling this method later does not place the axes_widget at the
+    # correct spot.
+    _renwin.Render()
+
+    # Set application window taskbar and dock icon.
+    # _app_icon(_renwin)
+
+    # Camera orientation widget was introduced in VTK 9.1, alterantively
+    # we can show an axis widget.
+    if (vtk.vtkVersion.GetVTKMajorVersion() > 8
+            and vtk.vtkVersion.GetVTKMinorVersion() > 0):
+        # A reference to the widget has to be maintained to prevent it
+        # from being garbage collected immediately.
+        iren.axes_widget = vtk.vtkCameraOrientationWidget()
+
+        if vtk.vtkVersion.GetVTKMinorVersion() > 5:
+            repr = iren.axes_widget.GetRepresentation()
+            repr.SetXAxisColor(colors.tomato)
+            repr.SetYAxisColor(colors.lime_green)
+            repr.SetZAxisColor(colors.cornflower)
+            # repr.AnchorToLowerLeft()
+
+        iren.axes_widget.SetParentRenderer(_renderer)
+        iren.axes_widget.GetRepresentation().SetPadding(40, 40)
+        iren.axes_widget.SquareResize()
+        iren.axes_widget.SetEnabled(True)
+    else:
+        # Axes display in the lower left corner of each viewport. Only
+        # shown in the active viewport, i.e., the one with mouse focus.
+        iren.axes_widget = vtk.vtkOrientationMarkerWidget()
+        iren.axes_widget.SetOrientationMarker(vtk.vtkAxesActor())
+        iren.axes_widget.SetCurrentRenderer(_renderer)
+        iren.axes_widget.SetInteractor(iren)
+        iren.axes_widget.SetViewport(0.0, 0.0, 0.2, 0.2)
+        # iren.axes_widget.SetSizeConstraintDimensionSizes(128, 256)
+        # iren.axes_widget.SetShouldConstrainSize(True)
+        iren.axes_widget.SetInteractive(False)
+        iren.axes_widget.SetEnabled(True)
+
+    # Details about OpenGL support and hardware acceleration. Printed on
+    # the overlay viewport.
+    if info:
+        ren = _renderer
+
+        if _splash is None:
+            _splash = canvas(layer=1, interactive=False)
+        else:
+            canvas(_splash)
+
+        display(f"VTK Version {vtk.vtkVersion.GetVTKVersion()}\n" +
+                f"OpenGL support {_renwin.SupportsOpenGL()}\n" +
+                f"Hardware acceleration {_renwin.IsDirect()}",
+                x=0.8, y=.15, opacity=0.0, shadow=True)
+
+        # The above canvas command modify the current viewport. Restore
+        # the one that was active before showing the information.
+        _renderer = ren
+        _commands(terminal_only=True)
+
+    # User interface setup that requires the render window interactor.
+    # Those are not callbacks in the strict sense, only executed once.
+    for func in (setup or []):
+        func(iren)
+
+    # Start the window interactor event loop. Closing the windows stops
+    # the loop. Alternatively a more expensive polling loop can be used.
+    iren.Initialize()
+    iren.Start()
+
+    win.setWindowTitle(str(title))
+    win.resize(width, height)
+    win.show()
+
+    # # This is helpful in an interactive sessions in IPython. Also allows
+    # # us to call show() more than once in a script.
+    # _interactors.clear()
+    # _renderers.clear()
+
+    # _renwin = None
+    # _renderer = None
+    # _splash = None
+    # _help_message = None
+
+    sys.exit(app.exec())
 
 
 def screenshot(filename, scale=1.0, window=None):
