@@ -64,7 +64,7 @@ from vtk.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 try:
     from PySide6 import QtWidgets
 except ImportError:
-    pass
+    print('no Qt support found')
 
 
 # Main render window. Always created show(). Windows created by window()
@@ -526,7 +526,7 @@ def rgba(name, char=False):
 
 def show(width=1200, height=600, title=None, info=False, *, setup=None,
          lmbdown=None, lmbup=None, rmbdown=None, rmbup=None, keydown=None,
-         keyup=None, mousemove=None, ):
+         keyup=None, mousemove=None):
     """ Start the VTK event loop.
 
     Open window for rendering and start the VTK render and event loop.
@@ -731,8 +731,8 @@ def show(width=1200, height=600, title=None, info=False, *, setup=None,
 
 
 def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
-         lmbdown=None, lmbup=None, rmbdown=None, rmbup=None, keydown=None,
-         keyup=None, mousemove=None, ):
+            lmbdown=None, lmbup=None, rmbdown=None, rmbup=None, keydown=None,
+            keyup=None, mousemove=None, docks=None, menu=None, toolbar=None):
     """ Start the VTK event loop.
 
     Open window for rendering and start the VTK render and event loop.
@@ -830,9 +830,10 @@ def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
     # Set up the render window interactor with its customized trackball
     # interactor style.
     iren = vtk_widget.GetRenderWindow().GetInteractor()
-    # iren.SetRenderWindow(_renwin)
-    iren.SetInteractorStyle(_MouseInteractorStyle(
-        lmbdown, lmbup, rmbdown, rmbup, keydown, keyup, mousemove))
+    iren_style = _MouseInteractorStyle(lmbdown, lmbup, rmbdown, rmbup,
+                                       keydown, keyup, mousemove)
+
+    iren.SetInteractorStyle(iren_style)
 
     # Add to the list of all render window interactors. If no windows
     # are created by window(), this will be a 1-element list.
@@ -841,8 +842,6 @@ def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
     # Create a window, set its size and title. Multisampling is turned
     # off because of transparent objects.
     _renwin = vtk_widget.GetRenderWindow()
-    # _renwin.SetSize(width, height)
-    # _renwin.SetWindowName(str(title))
     _renwin.SetMultiSamples(0)
     _renwin.SetAlphaBitPlanes(1)
     _renwin.SetNumberOfLayers(2)
@@ -934,6 +933,10 @@ def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
 
     win.setWindowTitle(str(title))
     win.resize(width, height)
+
+    for dock in (docks or []):
+        win.addDockWidget(*dock(win))
+
     win.show()
 
     # # This is helpful in an interactive sessions in IPython. Also allows
