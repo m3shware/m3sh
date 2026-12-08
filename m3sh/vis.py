@@ -730,19 +730,19 @@ def show(width=1200, height=600, title=None, info=False, *, setup=None,
     _help_message = None
 
 
-def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
+def show_qt(app, width=1200, height=600, title=None, info=False, *, setup=None,
             lmbdown=None, lmbup=None, rmbdown=None, rmbup=None, keydown=None,
-            keyup=None, mousemove=None, docks=None, menu=None, toolbar=None):
-    """ Start the VTK event loop.
+            keyup=None, mousemove=None, docks=None, toolbars=None, menu=None,
+            status=None):
+    """ Start VTK and Qt event loop (experimental).
 
-    Open window for rendering and start the VTK render and event loop.
-    This is a blocking function, code execution will not advance beyond
-    it until the event loop stops. Interaction with displayed objects has
-    to be triggered by mouse and keyboard events and corresponding event
-    handlers, i.e., callback functions.
+    Open Qt window for rendering and start the VTK render and event loop.
 
     Parameters
     ----------
+    app : QApplication
+        Application instance. Has to be created before instantiating any
+        Qt widgets.
     width, height : int, optional
         Window width and height in pixels.
     title : str, optional
@@ -761,55 +761,6 @@ def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
         Key press and release callbacks.
     mousemove : list[callable], optional
         Mouse move callbacks.
-
-    Notes
-    -----
-    Mouse button and keyboard events as well as mouse move events can be
-    intercepted. Assign a list of callbacks to the corresponding keyword
-    argument to register callback functions. If more than one callback is
-    registered to an event, callbacks are executed in the given order.
-
-    A callback function's signature has to be defined in the following way:
-
-    .. py:function:: callback(iren, x: int, y: int, **kwargs)
-
-        :param iren: Render window interactor.
-        :type iren: vtkRenderWindowInteractor
-        :param x: Display coordinates of the mouse cursor.
-        :type x: int
-        :param y: Display coordinates of the mouse cursor.
-        :type y: int
-
-
-    When activated the callback receives a handle to the affected render
-    window via the corresponding render window interactor `iren` as well
-    as the mouse cursor position inside this window in pixels.
-
-    The `iren` argument can be used to query the status of modifier keys
-    via its :meth:`GetShiftKey`, :meth:`GetControlKey`, and
-    :meth:`GetAltKey` methods. In case of keyboard events, the pressed key
-    can be queried by :meth:`GetKeySym`.
-
-    An object itself can be used as callback when it implements the
-    :meth:`__call__` method.
-
-    Examples
-    --------
-    Display a cube. Pressing the space bar will make a screenshot of the
-    current window. Since we do not care about the cursor position when
-    the space bar was pressed the positional arguments `x` and `y` are
-    collected in the `*args` argument and are ignored.
-
-    .. code-block:: python
-
-       import m3sh.vis as vis
-
-       def key_press_callback(iren, *args, **kwargs):
-           if iren.GetKeySym().lower() == 'space':
-               vis.screenshot('box.png')
-
-       vis.box([-1, -1, -1], [1, 1, 1], edges=True)
-       vis.show(title='box', keydown=[key_press_callback])
     """
     # Global state variables that are modified in this function. Should
     # be reset when show() terminates.
@@ -820,12 +771,12 @@ def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
     if _renwin is not None:
         return
 
-    app = QtWidgets.QApplication([])
+    # app = QtWidgets.QApplication([])
     win = QtWidgets.QMainWindow()
 
     vtk_widget = QVTKRenderWindowInteractor(win)
     win.setCentralWidget(vtk_widget)
-    win.statusBar()
+    win.setStyleSheet("QMainWindow::separator {width: 0px; height: 0px;}")
 
     # Set up the render window interactor with its customized trackball
     # interactor style.
@@ -937,6 +888,10 @@ def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
     for dock in (docks or []):
         win.addDockWidget(*dock(win))
 
+    for toolbar in (toolbars or []):
+        win.addToolBar(*toolbar(win))
+
+    win.setStatusBar(status)
     win.show()
 
     # # This is helpful in an interactive sessions in IPython. Also allows
