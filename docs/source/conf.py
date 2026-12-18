@@ -16,14 +16,14 @@ import sys
 
 sys.path.insert(0, os.path.abspath('../../.'))
 
+from m3sh import __version__
+
 
 # -- Project information -----------------------------------------------------
 
 project = 'm3sh'
 copyright = '2024-2026, m3shware developers'
 author = 'm3shware'
-
-from m3sh import __version__
 
 # The full version, including alpha/beta/rc tags
 release = __version__
@@ -46,7 +46,7 @@ extensions = [
     'numpydoc'
 ]
 
-autodoc_mock_imports = ['PySide6']
+autodoc_mock_imports = ['PySide6', 'PyQt6', 'vtk', 'matplotlib']
 
 intersphinx_mapping = {
     'python': ('https://docs.python.org/3', None),
