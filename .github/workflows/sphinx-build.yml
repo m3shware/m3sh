@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-python@v5
       
       - name: Install dependencies
-        run: pip install numpy numpydoc sphinx pydata-sphinx-theme sphinx_rtd_theme scipy vtk matplotlib pyside6
+        run: pip install numpy numpydoc sphinx pydata-sphinx-theme scipy
 
       - name: Sphinx build
         run: sphinx-build docs/source docs/build
