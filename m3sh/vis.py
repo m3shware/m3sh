@@ -63,7 +63,7 @@ from vtk.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
 try:
     from PySide6 import QtWidgets
-except ImportError:
+except ModuleNotFoundError:
     print('no Qt support found')
 
 
@@ -730,10 +730,10 @@ def show(width=1200, height=600, title=None, info=False, *, setup=None,
     _help_message = None
 
 
-def show_qt(app, width=1200, height=600, title=None, info=False, *, setup=None,
+def show_qt(width=1200, height=600, title=None, info=False, *, setup=None,
             lmbdown=None, lmbup=None, rmbdown=None, rmbup=None, keydown=None,
             keyup=None, mousemove=None, docks=None, toolbars=None, menu=None,
-            status=None):
+            statusbar=None, app=None):
     """ Start VTK and Qt event loop (experimental).
 
     Open Qt window for rendering and start the VTK render and event loop.
@@ -771,7 +771,14 @@ def show_qt(app, width=1200, height=600, title=None, info=False, *, setup=None,
     if _renwin is not None:
         return
 
-    # app = QtWidgets.QApplication([])
+    # Cannot have any QtWidgets without a QApplication instance. Note that
+    # QApplication is a singleton.
+    if app is None:
+        app = QtWidgets.QApplication.instance()
+
+    if app is None:
+        app = QtWidgets.QApplication([])
+
     win = QtWidgets.QMainWindow()
 
     vtk_widget = QVTKRenderWindowInteractor(win)
@@ -882,16 +889,17 @@ def show_qt(app, width=1200, height=600, title=None, info=False, *, setup=None,
     iren.Initialize()
     iren.Start()
 
-    win.setWindowTitle(str(title))
-    win.resize(width, height)
-
     for dock in (docks or []):
         win.addDockWidget(*dock(win))
 
     for toolbar in (toolbars or []):
         win.addToolBar(*toolbar(win))
 
-    win.setStatusBar(status)
+    if statusbar is not None:
+        win.setStatusBar(statusbar(win))
+
+    win.setWindowTitle(str(title))
+    win.resize(width, height)
     win.show()
 
     # # This is helpful in an interactive sessions in IPython. Also allows
