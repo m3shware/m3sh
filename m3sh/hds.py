@@ -47,8 +47,9 @@ References
 from pathlib import Path
 from datetime import datetime
 from time import perf_counter
-from copy import copy
+from copy import copy, deepcopy
 from collections import defaultdict, deque
+from itertools import chain
 
 import numpy as np
 
@@ -247,20 +248,57 @@ class Mesh:
 
     def __copy__(self):
         """ Shallow mesh copy.
-
-        Duplicate the mesh combinatorics and vertex coordinates.
-
-        Returns
-        -------
-        Mesh
-            Copy of the mesh.
         """
-        return self.copy()
+        mesh = type(self).__new__(type(self))
+        mesh._clone_connectivity_from(self)
 
-    def __deepcopy__(self, *args):
-        """ Reserved for future use.
+        for name, value in self.__dict__.items():
+            if name not in {'_verts', '_halfs', '_faces', '_vhout'}:
+                setattr(mesh, name, copy(value))
+
+        return mesh
+
+    def __deepcopy__(self, memo):
+        """ Deep mesh copy.
         """
-        raise NotImplementedError('use copy() instead')
+        if id(self) in memo:
+            return memo[id(self)]
+
+        mesh = type(self).__new__(type(self))
+        memo[id(self)] = mesh
+
+        vmap, hmap, fmap = mesh._clone_connectivity_from(self)
+
+        memo.update(vmap)
+        memo.update(hmap)
+        memo.update(fmap)
+
+        for v, v_new in zip(self.vertices, mesh.vertices, strict=True):
+            for name, value in v.__dict__.items():
+                setattr(v_new, name, deepcopy(value, memo))
+
+        for ((v, w), h), ((v_new, w_new), h_new) in zip(
+                self.halfedges.items(),
+                mesh.halfedges.items(), strict=True):
+            assert vmap[id(v)] == v_new
+            assert vmap[id(w)] == w_new
+
+            for name, value in h.__dict__.items():
+                setattr(h_new, name, deepcopy(value, memo))
+
+        for f, f_new in zip(self.faces, mesh.faces, strict=True):
+            for name, value in f.__dict__.items():
+                setattr(f_new, name, deepcopy(value, memo))
+
+        memo[id(self._verts)] = mesh._verts
+        memo[id(self._halfs)] = mesh._halfs
+        memo[id(self._faces)] = mesh._faces
+        memo[id(self._vhout)] = mesh._vhout
+
+        for name, value in self.__dict__.items():
+            setattr(mesh, name, deepcopy(value, memo))
+
+        return mesh
 
     def __bool__(self):
         return True
@@ -1448,11 +1486,18 @@ class Mesh:
                 try:
                     data.clear()
                 except AttributeError:
-                    # The old way of clearing an array in place. Remove!
-                    # _array_clear(data)
+                    # data.resize((0, *data.shape[1:]), refcheck=False)
 
                     data = np.resize(data, (0, *data.shape[1:]))
                     setattr(self, name, data)
+
+        names = {attr[0] for attr in chain(self._vattr,
+                                           self._hattr,
+                                           self._fattr)}
+
+        for name in self.__dict__.keys():
+            if name not in names:
+                delattr(self, name)
 
     def clean(self):
         """ Garbage collection.
@@ -1552,7 +1597,7 @@ class Mesh:
         for i, f in enumerate(self._faces):
             f._idx = i
 
-    def clone(self, mesh):
+    def _clone(self, mesh):
         """ In-place mesh copy.
 
         Implements assignment operator like behavior. Performs the same
@@ -1610,7 +1655,7 @@ class Mesh:
         return self
 
     def copy(self):
-        """ Return mesh copy.
+        """ Deep mesh copy.
 
         Duplicate combinatorics, vertex coordinates, and data blocks of a
         mesh.
@@ -1630,7 +1675,7 @@ class Mesh:
         User defined vertex, face, and halfedge instance attributes are
         copied using Python's built-in :func:`~copy.copy` function.
         """
-        return self.__class__().clone(self)
+        return deepcopy(self)
 
     def delete_vertex(self, vertex, fill=None):
         """ Delete vertex.
@@ -2959,26 +3004,23 @@ class Mesh:
         fmap : dict
             Maps faces of `other` to `self`.
         """
-        # The following way of copying a mesh is not intended, use the
-        # copy() method instead.
         if self is other:
-            msg = 'self cannot serve as template mesh connectivity'
-            raise ValueError(msg)
+            raise ValueError("recursion on self")
 
         # Replace vertex and face containers with shallow copies of
         # vertices and faces of the template mesh.
-        self._verts[:] = [copy(v) for v in other._verts]
-        self._faces[:] = [copy(f) for f in other._faces]
+        self._verts = [copy(v) for v in other._verts]
+        self._faces = [copy(f) for f in other._faces]
 
         # Clear halfedge related containers. This wipes the mesh
         # combinatorics completely.
-        self._halfs.clear()
-        self._vhout.clear()
+        self._halfs = dict()
+        self._vhout = dict()
 
         # Maps that assign each item of the template mesh the
         # corresponding item of the cloned mesh.
-        vmap = {v: w for v, w in zip(other._verts, self._verts)}
-        fmap = {f: g for f, g in zip(other._faces, self._faces)}
+        vmap = {id(v): w for v, w in zip(other._verts, self._verts)}
+        fmap = {id(f): g for f, g in zip(other._faces, self._faces)}
         hmap = dict()
 
         # Clone halfedges. Need cloned vertices to generate halfedges.
@@ -2986,39 +3028,45 @@ class Mesh:
         for (v, w), h in other._halfs.items():
             assert not h._deleted
 
-            v_new = vmap[v]
-            w_new = vmap[w]
-            h_new = Halfedge(v_new, w_new)
-            hmap[h] = h_new
+            v_new = vmap[id(v)]
+            w_new = vmap[id(w)]
+            h_new = copy(h)
+
+            hmap[id(h)] = h_new
             self._halfs[v_new, w_new] = h_new
 
         # Set halfedge attribute of cloned vertices. Since this loops
         # over all cloned vertices we can also set their mesh attribute.
         for v in other._verts:
-            v_new = vmap[v]
+            v_new = vmap[id(v)]
             v_new._mesh = self
-            v_new._halfedge = (hmap[v._halfedge]
+            v_new._halfedge = (hmap[id(v._halfedge)]
                                if v._halfedge is not None else None)
+
             self._vhout[v_new] = set()
 
             for h in other._vhout[v]:
-                self._vhout[v_new].add(hmap[h])
+                self._vhout[v_new].add(hmap[id(h)])
 
         # Copy the faces. Only one pass needed, requires valid halfedge
         # map.
         for f in other._faces:
-            f_new = fmap[f]
-            f_new._halfedge = (hmap[f._halfedge]
+            f_new = fmap[id(f)]
+            f_new._halfedge = (hmap[id(f._halfedge)]
                                if f._halfedge is not None else None)
 
         # Set remaining attributes of cloned halfedges with the help of
         # the face and halfedge maps.
         for h in other._halfs.values():
-            h_new = hmap[h]
-            h_new._next = hmap[h._next]
-            h_new._prev = hmap[h._prev]
-            h_new._pair = hmap[h._pair]
-            h_new._face = fmap[h._face] if h._face is not None else None
+            h_new = hmap[id(h)]
+
+            h_new._origin = vmap[id(h._origin)]
+            h_new._target = vmap[id(h._target)]
+
+            h_new._next = hmap[id(h._next)]
+            h_new._prev = hmap[id(h._prev)]
+            h_new._pair = hmap[id(h._pair)]
+            h_new._face = fmap[id(h._face)] if h._face is not None else None
 
         return vmap, hmap, fmap
 
