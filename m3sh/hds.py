@@ -85,8 +85,8 @@ class Mesh:
         :obj:`Face` instances that is accessible via the :attr:`faces`
         attribute of a mesh.
     name : str, optional
-        Name tag. Defaults to the string 'None' if not specified. Can be
-        queried and changed later using the :attr:`name` property.
+        Name tag. Defaults to the class name if not specified. This value
+        can be queried and changed later using the :attr:`name` property.
 
     See Also
     --------
@@ -146,13 +146,18 @@ class Mesh:
 
         if points is not None:
             self._points = np.asarray(points)
-            self._verts = [Vertex(i, parent=self)
-                           for i in range(len(points))]
+            self._verts = [Vertex(i, self) for i in range(len(points))]
 
             if self._points.base is not None:
+                # Indicates that the points array is part of a larger array
+                # and shared with other objects. This can be intentional
                 print("'points' is a view object, consider using a copy"
                       + " to prevent unintentional data modification")
         else:
+            # We don't want to fix the point dimension at this stage of
+            # initialization. Any empty array could be created as
+            # np.array((0, d)) where d is the number of coordinates for
+            # each point.
             self._points = None
             self._verts = []
 
@@ -209,15 +214,14 @@ class Mesh:
             if not v._manifold:
                 raise NonManifoldError(f'vertex #{v._idx} is non-manifold')
 
-        # Set creation date and time, invalid file name, and name attribute.
-        # The name value is converted to str by the corresponding setter.
+        # Set creation date and store construction time, invalid file name,
         self._date = f"{str(datetime.now())[:16]}"
         self._file = None
         self._time = perf_counter() - start
 
         # The property setter converts name to its corresponding string
         # representation (using str()).
-        self.name = name
+        self.name = type(self).__name__ if name is None else name
 
     def __repr__(self):
         return (f"{type(self).__name__}(\n{repr(self._points)},\n"
@@ -248,6 +252,9 @@ class Mesh:
 
     def __copy__(self):
         """ Shallow mesh copy.
+
+        A shallow copy has its own unique combinatorics but shares all
+        attributes with the original instance.
         """
         mesh = type(self).__new__(type(self))
         mesh._clone_connectivity_from(self)
@@ -260,6 +267,9 @@ class Mesh:
 
     def __deepcopy__(self, memo):
         """ Deep mesh copy.
+
+        An independent copy that does not share anything with the original
+        instance.
         """
         if id(self) in memo:
             return memo[id(self)]
@@ -1030,9 +1040,6 @@ class Mesh:
         point = [point, *args] if len(args) else point
         point = np.asarray(point)
 
-        # This is the old version to add point coordinates, remove later!
-        # self._points = _array_append(self._points, point)
-
         if (points := self._points) is not None:
             shape = points.shape
 
@@ -1043,6 +1050,8 @@ class Mesh:
 
             self._points = points
         else:
+            # Adding the first point to the mesh fixed the point dimension
+            # for all further points added.
             self._points = np.array([point])
 
         # New vertex object that goes to the end of the list of all
@@ -1072,13 +1081,19 @@ class Mesh:
         Parameters
         ----------
         name, attr : str
-            Name of the data block and name of vertex attribute. The data
-            block as a whole can be accessed as ``mesh.name`` and the
+            Name of the data block and name of created vertex property. The
+            data block as a whole can be accessed as ``mesh.name`` and the
             value ``data[v]`` as ``v.attr``.
         data : list or dict or ndarray
             Data object.
         default : object, optional
             Immutable default vertex attribute value.
+
+        Notes
+        -----
+        Be aware that a default value of :obj:`None` is fine for ndarrays of
+        floats (result in nan entries) but raises a :class:`TypeError` if
+        the data type is int.
 
         Examples
         --------
@@ -1106,6 +1121,9 @@ class Mesh:
 
         >>> mesh.add_vertex_data('some_data', 'data', np.zeros((0, *shape)))
         """
+        # Properties are added on a class level, the actual data block only
+        # to the current instance. This means that properties are available
+        # for all instances but accessing the data block will fail.
 
         def get(vertex):
             assert not vertex._deleted
@@ -1127,8 +1145,9 @@ class Mesh:
 
             delattr(mesh, private_name)
 
-        # The hidden name for direct access of the attribute data block. Do
-        # not unintentionally overwrite existing data.
+        # The hidden, i.e., private, name of the attribute used for direct
+        # access of the data block. If an attribute of the same name exists
+        # it is replaced without warning!
         setattr(self, (private_name := '_' + name), data)
 
         # Store name and type of attribute. Memory management functions need
@@ -1140,7 +1159,7 @@ class Mesh:
             self._vattr.append((private_name, attr, default))
 
         # Attribute access via properties. One global property bound to the
-        # mesh and local properties bound to vertices.
+        # mesh and a local property bound to vertices.
         setattr(self.__class__, name, property(get_data, set_data, del_data))
         setattr(Vertex, attr, property(get, set))
 
@@ -1295,7 +1314,7 @@ class Mesh:
         Parameters
         ----------
         name, attr : str
-            Name of the data block and name of face attribute. The data
+            Name of the data block and name of face property. The data
             block as a whole can be accessed as ``mesh.name`` and the
             value ``data[f]`` as ``f.attr``.
         data : list or dict or ndarray
@@ -1351,7 +1370,7 @@ class Mesh:
         Parameters
         ----------
         name, attr : str
-            Name of the data block and name of halfedge attribute. The data
+            Name of the data block and name of halfedge property. The data
             block as a whole can be accessed as ``mesh.name`` and the
             value ``data[h]`` as ``h.attr``.
         data : dict
@@ -1470,6 +1489,7 @@ class Mesh:
         is garbage collected once no further references or views of it
         remain.
         """
+        # This will also reset the point dimensionality. See __init__().
         self._points = None
 
         # Lists and dictionary attributes are cleared in place instead of
@@ -1479,23 +1499,33 @@ class Mesh:
         self._faces.clear()
         self._vhout.clear()
 
-        for attr in (self._vattr, self._hattr, self._fattr):
-            for name, _, _ in attr:
-                data = getattr(self, name)
+        # Clear the data blocks of all managed attributes/properties. Do
+        # not remove the data itself.
+        for name, *_ in chain(self._vattr, self._hattr, self._fattr):
+            data = getattr(self, name)
 
-                try:
-                    data.clear()
-                except AttributeError:
-                    # data.resize((0, *data.shape[1:]), refcheck=False)
+            try:
+                data.clear()
+            except AttributeError:
+                # In-place array resizing. This could be deprecated in a
+                # future NumPy version.
+                # data.resize((0, *data.shape[1:]), refcheck=False)
 
-                    data = np.resize(data, (0, *data.shape[1:]))
-                    setattr(self, name, data)
+                data = np.resize(data, (0, *data.shape[1:]))
+                setattr(self, name, data)
 
+        # The names of attributes that should not be removed for the current
+        # instance. Do not remove essential attributes, always compare with
+        # the __init__() method.
         names = {attr[0] for attr in chain(self._vattr,
                                            self._hattr,
                                            self._fattr)}
 
-        for name in self.__dict__.keys():
+        names |= {'_points', '_verts', '_faces', '_halfs', '_vhout',
+                  '_vattr',  '_hattr', '_fattr', '_date', '_time', '_name',
+                  '_file'}
+
+        for name in list(self.__dict__.keys()):
             if name not in names:
                 delattr(self, name)
 
@@ -1667,13 +1697,8 @@ class Mesh:
 
         Notes
         -----
-        Data blocks are copied using the data object's :meth:`~object.copy`
-        method. For data blocks of type :class:`list` and :class:`dict` this
-        results in shallow copies and deep copies for data of type
-        :class:`~numpy.ndarray`.
-
-        User defined vertex, face, and halfedge instance attributes are
-        copied using Python's built-in :func:`~copy.copy` function.
+        This is equivalent to "copy.deepcopy(mesh)". A shallow copy can be
+        obtained explicitly via "copy.copy(mesh)".
         """
         return deepcopy(self)
 
@@ -2685,9 +2710,12 @@ class Mesh:
             elif isinstance(data, np.ndarray):
                 shape = data.shape
 
+                # In-place resizing of arrays is likely to be deprecated in
+                # a future NumPy release.
+                # data.resize((shape[0]+1, *shape[1:]), refcheck=False)
+
                 # Be aware of broadcasting! Even if shapes don't match the
                 # assignment to data[-1] works if shapes can be broadcast!
-                # data.resize((shape[0]+1, *shape[1:]), refcheck=False)
                 data = np.resize(data, (shape[0]+1, *shape[1:]))
                 data[-1] = value
 
