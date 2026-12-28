@@ -50,6 +50,7 @@ from time import perf_counter
 from copy import copy, deepcopy
 from collections import defaultdict, deque
 from itertools import chain
+from math import sqrt, floor
 
 import numpy as np
 
@@ -255,6 +256,11 @@ class Mesh:
 
         A shallow copy has its own unique combinatorics but shares all
         attributes with the original instance.
+
+        Notes
+        -----
+        Any dictionary attribute that uses mesh items as keys will still
+        use the instances of the original mesh as keys!
         """
         mesh = type(self).__new__(type(self))
         mesh._clone_connectivity_from(self)
@@ -274,6 +280,8 @@ class Mesh:
         if id(self) in memo:
             return memo[id(self)]
 
+        print(f"cloning mesh {self.name!r}")
+
         mesh = type(self).__new__(type(self))
         memo[id(self)] = mesh
 
@@ -288,8 +296,7 @@ class Mesh:
                 setattr(v_new, name, deepcopy(value, memo))
 
         for ((v, w), h), ((v_new, w_new), h_new) in zip(
-                self.halfedges.items(),
-                mesh.halfedges.items(), strict=True):
+                self.halfedges.items(), mesh.halfedges.items(), strict=True):
             assert vmap[id(v)] == v_new
             assert vmap[id(w)] == w_new
 
@@ -1536,6 +1543,22 @@ class Mesh:
         """
 
         def shrink(data, items, idx, name):
+            """ Shrink data block.
+
+            Parameters
+            ----------
+            data : list or dict or ndarray
+                The data block.
+            items : list or dict
+                Corresponding mesh items, i.e., the vertices, faces, or
+                halfedges of the mesh (before shrinking those containers).
+            idx : list or None
+                The list of live mesh items, None if `items` is the
+                halfedge dictionary.
+            name : str
+                The private name of the data block, i.e., the name of the
+                mesh attribute used to access the data.
+            """
             if isinstance(data, list):
                 data[:] = (data[item] for item in items if not item._deleted)
             elif isinstance(data, dict):
@@ -1543,17 +1566,7 @@ class Mesh:
                     if key._deleted:
                         del data[key]
             elif isinstance(data, np.ndarray):
-                # The first assignment has no effect on data for an empty
-                # list of indices, resize will then set the length of the
-                # first axis of data to zero.
-
-                # data[:len(idx), ...] = data[idx, ...]
-                # data.resize(shape, refcheck=False)
-
-                # data[:len(idx)] = data[idx]
-                # data.resize((len(idx), *data.shape[1:]), refcheck=False)
-
-                setattr(self, name, data[idx].copy())
+                setattr(self, name, data[idx])
             else:
                 raise TypeError(f"not supported: {type(data)}")
 
@@ -1573,28 +1586,26 @@ class Mesh:
         fidx = [i for i, f in enumerate(self._faces) if not f._deleted]
 
         # Move the coordinates of live vertices to the front of the point
-        # array, preserving their relative order. Then compress the array
-        # by in-place resizing.
-        shape = list(self._points.shape)
-        shape[0] = len(vidx)
+        # array, preserving their relative order. Then compress the array.
+        self._points = self._points[vidx]
 
-        if len(vidx):
-            # The previous way of shrinking the coordinate array in place.
-            # self._points[:len(vidx), ...] = self._points[vidx, ...]
-            # self._points.resize(shape, refcheck=False)
+        # Advanced indexing (vidx is always a list, possibly empty) always
+        # results in an independent copy!
+        assert self._points.base is None
 
-            self._points = self._points[vidx].copy()
-        else:
-            self._points = None
+        # Use this if clean() should behave like clear() in the case when
+        # all vertices get deleted, i.e., reset the point dimensionality.
+        # if len(vidx):
+        #     self._points = self._points[vidx]
+        # else:
+        #     self._points = None
 
         # Attribute data blocks have to be rearranged before changing the
         # corresponding mesh item container!
         for attr, items, idx in zip((self._vattr, self._hattr, self._fattr),
                                     (self._verts, self._halfs, self._faces),
                                     (vidx, None, fidx)):
-            for name, _, _ in attr:
-                # The nested shrink method relies on the shape variable
-                # set earlier. This is no longer true!
+            for name, *_ in attr:
                 shrink(getattr(self, name), items, idx, name)
 
         # Update vertex container to skip all unused vertices. Update all
@@ -1612,8 +1623,21 @@ class Mesh:
                 # not be any halfedges marked as deleted in the dictionary.
                 raise RuntimeError('halfedge structure seems corrupt')
 
+                # If we ever allow deleted halfedges in the dictionary, this
+                # should be the actions taken:
                 h = self._halfs.pop(key)
                 h._invalidate()
+
+        # This is experimental and needs testing -------------------------
+        #
+        # Mapped values are not deleted from the data block when a halfedge
+        # is implicitly removed by connectivity modification. This is on
+        # purpose to allow access when those halfedges are chached outside
+        # the mesh instance. When calling clean() those values should be
+        # removed by shrinking the dictionary to only map live halfedges.
+        # for name, *_ in self._hattr:
+        #     data = getattr(self, name)
+        #     setattr(self, name, {h: data[h] for h in self._halfs.values()})
 
         # Invalidate all attributes of faces to be removed from the mesh.
         for f in self._faces:
@@ -1628,7 +1652,7 @@ class Mesh:
             f._idx = i
 
     def _clone(self, mesh):
-        """ In-place mesh copy.
+        """ In-place mesh copy (deprecated, use copy() instead).
 
         Implements assignment operator like behavior. Performs the same
         operation as :meth:`copy` but assigns the result to the calling
@@ -3231,6 +3255,15 @@ class Vertex:
 
         return f'v {self._idx} {point}'
 
+    def __deepcopy__(self, memo):
+        if id(self) in memo:
+            return memo[id(self)]
+
+        print(f"vertex of mesh {self._mesh.name} triggers mesh copy")
+
+        deepcopy(self._mesh, memo)
+        return memo[id(self)]
+
     def __index__(self):
         """ Vertex index.
 
@@ -3599,11 +3632,32 @@ class Halfedge:
 
         self._deleted = False
 
+    def __call__(self, value):
+        return Halfedge._cantor_inverse(value)
+
     def __repr__(self):
         return f'Halfedge({repr(self._origin)}, {repr(self._target)})'
 
     def __str__(self):
         return f'h ({self._origin._idx}, {self._target._idx})'
+
+    def __deepcopy__(self, memo):
+        if id(self) in memo:
+            return memo[id(self)]
+
+        print(f"halfedge of mesh {self._origin._mesh.name} "
+              f"triggers mesh copy")
+
+        deepcopy(self._origin._mesh, memo)
+        return memo[id(self)]
+
+    def __int__(self):
+        # Diagonal counting to map (i, j) to a single integer (aka Cantor
+        # pairing function).
+        i = int(self.origin)
+        j = int(self.target)
+
+        return i + (((j+i)*(j+i+1)) // 2)
 
     def __bool__(self):
         return True
@@ -4039,6 +4093,14 @@ class Halfedge:
         # return True
         return not any(w in f for f in v._fiter())
 
+    @staticmethod
+    def _cantor_inverse(k):
+        # Inverse of Cantor pairing function, see .__int__().
+        w = floor(0.5 * (sqrt(8*k + 1) - 1))
+        i = k - ((w*(w+1)) // 2)
+
+        return i, w - i
+
     def _compute_loop_len(self):
         """ Length of halfedge loop.
 
@@ -4217,6 +4279,16 @@ class Face:
     def __str__(self):
         face = '[]' if self._deleted else str([int(v) for v in self])
         return f"f {self._idx} {face}"
+
+    def __deepcopy__(self, memo):
+        if id(self) in memo:
+            return memo[id(self)]
+
+        print(f"face of mesh {self._halfedge._origin._mesh.name} "
+              f"triggers mesh copy")
+
+        deepcopy(self._halfedge._origin._mesh, memo)
+        return memo[id(self)]
 
     def __index__(self):
         """ Face index.
