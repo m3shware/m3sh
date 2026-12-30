@@ -1742,6 +1742,9 @@ class Mesh:
         This is equivalent to "copy.copy(mesh)". If the mesh contains user
         defined  attributes that hold reference to mesh items a deep copy is
         more appropriate. A deep copy is obtained via "copy.deepcopy(mesh)".
+
+        Think of what :func:`~copy.copy` would do with your attributes and
+        then decide for a shallow copy or a deep copy.
         """
         return copy(self)
 
