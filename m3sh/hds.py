@@ -49,7 +49,6 @@ from datetime import datetime
 from time import perf_counter
 from copy import copy, deepcopy
 from collections import defaultdict, deque
-from itertools import chain
 from math import sqrt, floor
 
 import numpy as np
@@ -166,14 +165,6 @@ class Mesh:
         # construction and modification.
         self._vhout = {v: set() for v in self._verts}
 
-        # User defined vertex, halfedge, and face data. Each container
-        # holds tuples (name, attr, default) that describe the mesh
-        # attribute name, the mesh item property name and the default
-        # value when adding a new mesh item of the respective type.
-        self._vattr = []
-        self._hattr = []
-        self._fattr = []
-
         # A dictionary that maps pairs of vertices to halfedges. Useful
         # and efficient for checking if vertices are adjacent.
         self._halfs = dict()
@@ -182,6 +173,14 @@ class Mesh:
         # outgoing edge assigned during this process is disconnected from
         # all faces and not adjacent to any other vertex.
         self._faces = []
+
+        # User defined vertex, halfedge, and face data. Each container
+        # holds tuples (name, attr, default) that describe the mesh
+        # attribute name, the mesh item property name and the default
+        # value when adding a new mesh item of the respective type.
+        self._vattr = []
+        self._hattr = []
+        self._fattr = []
 
         if faces is not None:
             # Possibly re-oriented face definitions and a list of lists
@@ -232,7 +231,7 @@ class Mesh:
         BOLD = '\33[1m'
         CEND = '\33[0m'
 
-        return (f"mesh instance {BOLD}{self.name}{CEND}\n"
+        return (f"mesh instance {BOLD}{self.name}{CEND} statistics\n"
                 + f"\t\u251c\u2500 {len(self.vertices)} vertices\n"
                 + f"\t\u251c\u2500 {len(self.faces)} faces\n"
                 + f"\t\u251c\u2500 {self._time:.2f} sec construction time\n"
@@ -255,20 +254,33 @@ class Mesh:
         """ Shallow mesh copy.
 
         A shallow copy has its own unique combinatorics but shares all
-        attributes with the original instance.
+        attributes with the original instance. In particular, any dictionary
+        attribute that uses mesh items as keys will still use the instances
+        of the original mesh as keys!
 
         Notes
         -----
-        Any dictionary attribute that uses mesh items as keys will still
-        use the instances of the original mesh as keys!
+        Copying an ndarray always results in a deep copy, hence attributes of
+        this type are not shared!
         """
+        start = perf_counter()
+        print(f"__copy__ of {self.name!r}", end=" ... ", flush=True)
+
+        # Allocate space using __new__(), then clone the mesh into the new
+        # instance. This takes care of all mesh attributes related to its
+        # combinatorics.
         mesh = type(self).__new__(type(self))
         mesh._clone_connectivity_from(self)
 
+        # Handle all remaining mesh attributes by making shallow copies. This
+        # is perfectly fine for the _*attr lists (they hold immutable items)
+        # and attributes like _data, _file, _time, and _name. Not that _points
+        # is an ndarray and hence copy() will result in a deep copy!
         for name, value in self.__dict__.items():
             if name not in {'_verts', '_halfs', '_faces', '_vhout'}:
                 setattr(mesh, name, copy(value))
 
+        print(f"({perf_counter() - start:.2f} sec)")
         return mesh
 
     def __deepcopy__(self, memo):
@@ -280,7 +292,8 @@ class Mesh:
         if id(self) in memo:
             return memo[id(self)]
 
-        print(f"cloning mesh {self.name!r}")
+        start = perf_counter()
+        print(f"__deepcopy__ of {self.name!r}", end=" ... ", flush=True)
 
         mesh = type(self).__new__(type(self))
         memo[id(self)] = mesh
@@ -290,6 +303,11 @@ class Mesh:
         memo.update(vmap)
         memo.update(hmap)
         memo.update(fmap)
+
+        memo[id(self._verts)] = mesh._verts
+        memo[id(self._halfs)] = mesh._halfs
+        memo[id(self._faces)] = mesh._faces
+        memo[id(self._vhout)] = mesh._vhout
 
         for v, v_new in zip(self.vertices, mesh.vertices, strict=True):
             for name, value in v.__dict__.items():
@@ -307,14 +325,12 @@ class Mesh:
             for name, value in f.__dict__.items():
                 setattr(f_new, name, deepcopy(value, memo))
 
-        memo[id(self._verts)] = mesh._verts
-        memo[id(self._halfs)] = mesh._halfs
-        memo[id(self._faces)] = mesh._faces
-        memo[id(self._vhout)] = mesh._vhout
-
+        # This will copy attributes like _points, _*attr, _date, etc. All
+        # previously copied attributes are skipped because of memo.
         for name, value in self.__dict__.items():
             setattr(mesh, name, deepcopy(value, memo))
 
+        print(f"({perf_counter() - start:.2f} sec)")
         return mesh
 
     def __bool__(self):
@@ -1489,52 +1505,54 @@ class Mesh:
 
         return boundaries
 
-    def clear(self):
-        """ Clear all mesh items.
-
-        The memory occupied by the coordinate array and other data blocks
-        is garbage collected once no further references or views of it
-        remain.
+    def _clear(self):
+        """ Clear all mesh items (deprecated).
         """
-        # This will also reset the point dimensionality. See __init__().
-        self._points = None
-
-        # Lists and dictionary attributes are cleared in place instead of
-        # resetting them to a new empty container.
-        self._verts.clear()
-        self._halfs.clear()
-        self._faces.clear()
-        self._vhout.clear()
-
-        # Clear the data blocks of all managed attributes/properties. Do
-        # not remove the data itself.
-        for name, *_ in chain(self._vattr, self._hattr, self._fattr):
-            data = getattr(self, name)
-
-            try:
-                data.clear()
-            except AttributeError:
-                # In-place array resizing. This could be deprecated in a
-                # future NumPy version.
-                # data.resize((0, *data.shape[1:]), refcheck=False)
-
-                data = np.resize(data, (0, *data.shape[1:]))
-                setattr(self, name, data)
-
-        # The names of attributes that should not be removed for the current
-        # instance. Do not remove essential attributes, always compare with
-        # the __init__() method.
-        names = {attr[0] for attr in chain(self._vattr,
-                                           self._hattr,
-                                           self._fattr)}
-
-        names |= {'_points', '_verts', '_faces', '_halfs', '_vhout',
-                  '_vattr',  '_hattr', '_fattr', '_date', '_time', '_name',
-                  '_file'}
-
+        # Instead of clearing attributes individually, bring self into a
+        # state similar to calling __new__().
         for name in list(self.__dict__.keys()):
-            if name not in names:
-                delattr(self, name)
+            delattr(self, name)
+
+        # # Alternative to the delete all attributes approach, This will also
+        # # reset the point dimensionality. See __init__().
+        # self._points = None
+
+        # # Lists and dictionary attributes are cleared in place instead of
+        # # resetting them to a new empty container.
+        # self._verts.clear()
+        # self._halfs.clear()
+        # self._faces.clear()
+        # self._vhout.clear()
+
+        # # Clear the data blocks of all managed attributes/properties. Do
+        # # not remove the attribute itself.
+        # for name, *_ in chain(self._vattr, self._hattr, self._fattr):
+        #     data = getattr(self, name)
+
+        #     try:
+        #         data.clear()
+        #     except AttributeError:
+        #         # In-place array resizing. This could be deprecated in a
+        #         # future NumPy version.
+        #         # data.resize((0, *data.shape[1:]), refcheck=False)
+
+        #         data = np.resize(data, (0, *data.shape[1:]))
+        #         setattr(self, name, data)
+
+        # # The names of attributes that should not be removed for the current
+        # # instance. Do not remove essential attributes, always compare with
+        # # the __init__() method.
+        # names = {attr[0] for attr in chain(self._vattr,
+        #                                    self._hattr,
+        #                                    self._fattr)}
+
+        # names |= {'_points', '_verts', '_faces', '_halfs', '_vhout',
+        #           '_vattr',  '_hattr', '_fattr', '_date', '_time', '_name',
+        #           '_file'}
+
+        # for name in list(self.__dict__.keys()):
+        #     if name not in names:
+        #         delattr(self, name)
 
     def clean(self):
         """ Garbage collection.
@@ -1709,10 +1727,10 @@ class Mesh:
         return self
 
     def copy(self):
-        """ Deep mesh copy.
+        """ Mesh copy.
 
-        Duplicate combinatorics, vertex coordinates, and data blocks of a
-        mesh.
+        Duplicate combinatorics and make shallow copies of mesh attributes.
+        For attributes of type ndarray this results in deep copies.
 
         Returns
         -------
@@ -1721,10 +1739,11 @@ class Mesh:
 
         Notes
         -----
-        This is equivalent to "copy.deepcopy(mesh)". A shallow copy can be
-        obtained explicitly via "copy.copy(mesh)".
+        This is equivalent to "copy.copy(mesh)". If the mesh contains user
+        defined  attributes that hold reference to mesh items a deep copy is
+        more appropriate. A deep copy is obtained via "copy.deepcopy(mesh)".
         """
-        return deepcopy(self)
+        return copy(self)
 
     def delete_vertex(self, vertex, fill=None):
         """ Delete vertex.
@@ -3038,9 +3057,8 @@ class Mesh:
     def _clone_connectivity_from(self, other):
         """ Clone mesh connnectivity.
 
-        Generates shallow copies of user defined vertex and face
-        attributes, i.e., all attributes not managed by the halfedge
-        structure.
+        Generates shallow copies of user defined vertex, halfedge, and face
+        attributes.
 
         Parameters
         ----------
@@ -3049,34 +3067,29 @@ class Mesh:
 
         Returns
         -------
-        vmap : dict
-            Maps vertices of `other` to `self`.
-        hmap : dict
-            Maps halfedges of `other` to `self`.
-        fmap : dict
-            Maps faces of `other` to `self`.
+        vmap, hmap, fmap : dict
+            The returned dictionaries map mesh items of `other` to the
+            corresponding mesh items of `self`.
         """
         if self is other:
             raise ValueError("recursion on self")
 
-        # Replace vertex and face containers with shallow copies of
-        # vertices and faces of the template mesh.
-        self._verts = [copy(v) for v in other._verts]
-        self._faces = [copy(f) for f in other._faces]
+        # Replace vertex and face containers with shallow copies of vertices
+        # and faces of the template mesh.
+        verts = [copy(v) for v in other._verts]
+        faces = [copy(f) for f in other._faces]
 
-        # Clear halfedge related containers. This wipes the mesh
-        # combinatorics completely.
-        self._halfs = dict()
-        self._vhout = dict()
+        halfs = dict()
+        vhout = dict()
 
-        # Maps that assign each item of the template mesh the
-        # corresponding item of the cloned mesh.
-        vmap = {id(v): w for v, w in zip(other._verts, self._verts)}
-        fmap = {id(f): g for f, g in zip(other._faces, self._faces)}
+        # Maps that assign each item of the template mesh the corresponding
+        # item of the cloned mesh.
+        vmap = {id(v): w for v, w in zip(other._verts, verts)}
+        fmap = {id(f): g for f, g in zip(other._faces, faces)}
         hmap = dict()
 
-        # Clone halfedges. Need cloned vertices to generate halfedges.
-        # Sanity check: halfedges should never be marked as deleted.
+        # Clone halfedges. Need cloned vertices to generate halfedges. As a
+        # sanity check: halfedges should never be marked as deleted.
         for (v, w), h in other._halfs.items():
             assert not h._deleted
 
@@ -3085,30 +3098,30 @@ class Mesh:
             h_new = copy(h)
 
             hmap[id(h)] = h_new
-            self._halfs[v_new, w_new] = h_new
+            halfs[v_new, w_new] = h_new
 
-        # Set halfedge attribute of cloned vertices. Since this loops
-        # over all cloned vertices we can also set their mesh attribute.
+        # Set halfedge attribute of cloned vertices. Since this loops over
+        # all cloned vertices we can also set their mesh attribute.
         for v in other._verts:
             v_new = vmap[id(v)]
             v_new._mesh = self
             v_new._halfedge = (hmap[id(v._halfedge)]
                                if v._halfedge is not None else None)
 
-            self._vhout[v_new] = set()
+            vhout[v_new] = set()
 
             for h in other._vhout[v]:
-                self._vhout[v_new].add(hmap[id(h)])
+                vhout[v_new].add(hmap[id(h)])
 
-        # Copy the faces. Only one pass needed, requires valid halfedge
+        # Copy face attributes. Only one pass needed, requires valid halfedge
         # map.
         for f in other._faces:
             f_new = fmap[id(f)]
             f_new._halfedge = (hmap[id(f._halfedge)]
                                if f._halfedge is not None else None)
 
-        # Set remaining attributes of cloned halfedges with the help of
-        # the face and halfedge maps.
+        # Set remaining attributes of cloned halfedges with the help of the
+        # face and halfedge maps.
         for h in other._halfs.values():
             h_new = hmap[id(h)]
 
@@ -3119,6 +3132,11 @@ class Mesh:
             h_new._prev = hmap[id(h._prev)]
             h_new._pair = hmap[id(h._pair)]
             h_new._face = fmap[id(h._face)] if h._face is not None else None
+
+        self._verts = verts
+        self._halfs = halfs
+        self._faces = faces
+        self._vhout = vhout
 
         return vmap, hmap, fmap
 
@@ -3259,7 +3277,8 @@ class Vertex:
         if id(self) in memo:
             return memo[id(self)]
 
-        print(f"vertex of mesh {self._mesh.name} triggers mesh copy")
+        print(f"__deepcopy__ of {self!r} triggers "
+              f"__deepcopy__ of mesh {self._mesh.name}")
 
         deepcopy(self._mesh, memo)
         return memo[id(self)]
@@ -3645,8 +3664,8 @@ class Halfedge:
         if id(self) in memo:
             return memo[id(self)]
 
-        print(f"halfedge of mesh {self._origin._mesh.name} "
-              f"triggers mesh copy")
+        print(f"__deepcopy of {self!r} triggers "
+              f"__deepcopy of mesh {self._origin._mesh.name}")
 
         deepcopy(self._origin._mesh, memo)
         return memo[id(self)]
@@ -4284,8 +4303,8 @@ class Face:
         if id(self) in memo:
             return memo[id(self)]
 
-        print(f"face of mesh {self._halfedge._origin._mesh.name} "
-              f"triggers mesh copy")
+        print(f"__deepcopy__ of {self!r} triggers "
+              f"__deepcopy__ of mesh {self._halfedge._origin._mesh.name}")
 
         deepcopy(self._halfedge._origin._mesh, memo)
         return memo[id(self)]
